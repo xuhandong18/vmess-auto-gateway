@@ -12,6 +12,9 @@
 
 项目使用三个现成镜像：Xray 负责 VMess 接入，Mihomo 负责订阅与出站，Python 巡检器负责阈值判断。镜像版本固定在 `compose.yaml` 中，无需自行构建。
 
+访问 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 中的 IPv4 局域网地址时，Xray 从网关所在网络直接连接目标；其他流量默认交给订阅组。因此外部客户端可经同一个 VMess 入口访问网关所在局域网的服务。
+`lan-direct` 的 Freedom 出站同时通过 `finalRules` 显式允许这些网段，避免命中 Xray 服务端默认的私网拦截。回环和链路本地地址不在该允许范围内。
+
 ## 自动切换规则
 
 - 每 **60 秒**检查当前节点，验证地址默认是 `https://www.gstatic.com/generate_204`，要求返回 HTTP 204。
@@ -80,6 +83,8 @@ python -B setup.py link --server home.example.com --external-port 23456
 
 Docker 主机端口在 `.env` 的 `VMESS_PORT` 中设置。修改后执行 `docker compose up -d`，并同步路由器、防火墙和手机链接。首次验收公网连接时可使用手机蜂窝网络，避免受路由器 NAT 回环能力影响。
 
+从外部访问家中局域网时，客户端须把目标家庭网段发送到这个 VMess 节点；若客户端启用了“绕过局域网”，应为家庭网段增加更优先的代理规则。日志中的 `socks -> proxy` 表示请求被发往家中入口，局域网直连分流发生在网关端。回环地址不包含在上述局域网直连规则中。
+
 Windows 防火墙脚本要求显式填写本机地址和网卡名称，以管理员身份运行：
 
 ```powershell
@@ -126,6 +131,14 @@ python -B smoke_test.py
 ```
 
 单元及本机 HTTP 测试不需要真实订阅。`smoke_test.py` 需要已初始化并启动的网关和可用节点，会验证完整代理链路及错误 UUID 拒绝行为，并清理临时客户端容器。
+
+额外验证网关所在局域网的服务，可使用自己的局域网地址：
+
+```powershell
+python -B smoke_test.py --lan-url http://192.168.1.100:8787/
+```
+
+此测试明确通过临时代理发送请求，不受 `NO_PROXY` 或主机局域网绕过设置影响，避免把直连成功误判成 VMess 转发成功。
 
 Windows PowerShell 下可单独检查 Xray 配置：
 

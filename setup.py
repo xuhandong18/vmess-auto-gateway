@@ -12,6 +12,7 @@ from pathlib import Path
 from gateway import GROUP
 
 ROOT = Path(__file__).resolve().parent
+LAN_IPV4_CIDRS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 
 
 def make_config(subscription, secret, node_filter, subscription_proxy=None):
@@ -59,7 +60,16 @@ def make_xray_config(user_id):
                       "streamSettings": {"network": "tcp", "security": "none"},
                       "sniffing": {"enabled": True, "destOverride": ["http", "tls"]}}],
         "outbounds": [{"tag": "subscription-group", "protocol": "socks",
-                       "settings": {"servers": [{"address": "127.0.0.1", "port": 10809}]}}],
+                       "settings": {"servers": [{"address": "127.0.0.1", "port": 10809}]}},
+                      {"tag": "lan-direct", "protocol": "freedom", "settings": {
+                          "finalRules": [{"action": "allow", "network": "tcp,udp",
+                                          "ip": list(LAN_IPV4_CIDRS)}]}}],
+        # 私有局域网目标从网关直接连接；未匹配的公网流量仍默认走第一个出站。
+        "routing": {"domainStrategy": "AsIs", "rules": [
+            {"type": "field", "inboundTag": ["phone-vmess"],
+             "ip": list(LAN_IPV4_CIDRS),
+             "outboundTag": "lan-direct"},
+        ]},
     }
 
 

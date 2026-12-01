@@ -112,6 +112,81 @@ class SwitchingTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_lan_smoke_request_cannot_be_bypassed_by_no_proxy(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+        from smoke_test import probe_through_proxy
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Host")))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = "http://192.168.1.100:8787/"
+            with patch.dict("os.environ", {"NO_PROXY": "*", "no_proxy": "*"}):
+                self.assertEqual(probe_through_proxy(url, server.server_port, method="GET"), 200)
+            self.assertEqual(requests, [(url, "192.168.1.100:8787")])
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join()
+
+    def test_private_lan_targets_are_dialed_from_the_gateway(self):
+        from ipaddress import ip_address, ip_network
+        config = make_xray_config("id")
+        rules = config.get("routing", {}).get("rules", [])
+        outbounds = {item["tag"]: item for item in config["outbounds"]}
+        for address in ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.1.100"]:
+            with self.subTest(address=address):
+                matched = [rule for rule in rules
+                           if "phone-vmess" in rule.get("inboundTag", [])
+                           and any(ip_address(address) in ip_network(cidr) for cidr in rule.get("ip", []))]
+                self.assertTrue(matched)
+                self.assertEqual(outbounds[matched[0]["outboundTag"]]["protocol"], "freedom")
+
+    def test_public_targets_still_use_the_subscription_group(self):
+        from ipaddress import ip_address, ip_network
+        config = make_xray_config("id")
+        self.assertEqual(config["outbounds"][0]["tag"], "subscription-group")
+        self.assertEqual(config["outbounds"][0]["protocol"], "socks")
+        for address in ["8.8.8.8", "1.1.1.1", "9.255.255.255", "11.0.0.1", "172.15.255.255", "172.32.0.1", "192.169.0.1"]:
+            with self.subTest(address=address):
+                self.assertFalse(any(ip_address(address) in ip_network(cidr)
+                                     for rule in config.get("routing", {}).get("rules", [])
+                                     for cidr in rule.get("ip", [])))
+
+    def test_lan_routes_do_not_expose_gateway_loopback(self):
+        from ipaddress import ip_address, ip_network
+        config = make_xray_config("id")
+        self.assertFalse(any(ip_address("127.0.0.1") in ip_network(cidr)
+                             for rule in config.get("routing", {}).get("rules", [])
+                             for cidr in rule.get("ip", [])))
+
+    def test_lan_freedom_explicitly_allows_only_private_lan_targets(self):
+        from ipaddress import ip_address, ip_network
+        config = make_xray_config("id")
+        outbound = next(item for item in config["outbounds"] if item["tag"] == "lan-direct")
+        allowed = [rule for rule in outbound["settings"].get("finalRules", [])
+                   if rule.get("action") == "allow"]
+        self.assertTrue(allowed)
+        for address in ["10.0.0.1", "172.16.0.1", "192.168.1.100"]:
+            with self.subTest(address=address):
+                self.assertTrue(any(ip_address(address) in ip_network(cidr)
+                                    for rule in allowed for cidr in rule.get("ip", [])))
+        for address in ["127.0.0.1", "169.254.169.254", "8.8.8.8"]:
+            with self.subTest(address=address):
+                self.assertFalse(any(ip_address(address) in ip_network(cidr)
+                                     for rule in allowed for cidr in rule.get("ip", [])))
+
     def test_browser_ip_destinations_are_recovered_from_http_and_tls(self):
         config = make_xray_config("id")
         sniffing = config["inbounds"][0]["sniffing"]
