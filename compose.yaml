@@ -1,0 +1,58 @@
+name: vmess-auto-gateway
+services:
+  mihomo:
+    image: metacubex/mihomo:v1.19.33
+    command: ["-d", "/var/lib/mihomo", "-f", "/config/config.json"]
+    restart: always
+    ports:
+      - "${VMESS_PORT:-10086}:10086/tcp"
+    volumes:
+      - ./data:/config:ro
+      - mihomo-state:/var/lib/mihomo
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+  watcher:
+    image: python:3.12-alpine
+    command: ["python", "-B", "-u", "/app/gateway.py"]
+    restart: always
+    # 共享网络命名空间，只在回环上访问核心；9090 不对宿主机开放。
+    network_mode: service:mihomo
+    depends_on:
+      mihomo:
+        condition: service_started
+        restart: true
+    volumes:
+      - ./gateway.py:/app/gateway.py:ro
+      - ./data:/config:ro
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+  vmess:
+    image: ghcr.io/xtls/xray-core:26.6.1
+    command: ["run", "-c", "/config/xray.json"]
+    restart: always
+    network_mode: service:mihomo
+    depends_on:
+      mihomo:
+        condition: service_started
+        restart: true
+    volumes:
+      - ./data:/config:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+
+volumes:
+  mihomo-state:
